@@ -31,3 +31,6 @@ cpp/build/
 
 # OS files
 .DS_Store
+
+# Generated results
+artifacts/

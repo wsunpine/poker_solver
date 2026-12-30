@@ -1,0 +1,9 @@
+hero,hand,actions,hero_action
+UTG,A9o,,r
+CO,JTs,,c
+SB,KJo,CO:r2.5,c
+BB,T8s,BTN:r2.5,f
+BTN,KQo,UTG:r2.5,c
+CO,ATo,CO:r2.5 BTN:r7.5,c
+BB,AKo,BTN:r2.5,c
+BTN,AA,CO:r2.5,r
