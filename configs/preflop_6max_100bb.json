@@ -1,0 +1,15 @@
+{
+  "stack": 100.0,
+  "small_blind": 0.5,
+  "big_blind": 1.0,
+  "open_size": 2.5,
+  "sb_open_size": 3.0,
+  "threebet_ip": 3.0,
+  "threebet_oop": 4.2,
+  "fourbet_ip": 2.2,
+  "fourbet_oop": 2.4,
+  "all_in_threshold": 0.45,
+  "max_flop_players": 3,
+  "rake": 0.05,
+  "rake_cap": 3.0
+}

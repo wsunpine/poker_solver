@@ -31,6 +31,38 @@ cmake --build cpp/build -j
 ./cpp/build/river_solver_optimized --algo cfr+ --iters 2000
 ```
 
+## Six-Max Preflop Coach
+
+Solves a 100bb six-max cash preflop game with rake and turns the solution into hints.
+The first command builds the equity table and solves (about a minute on 4 cores);
+later commands reuse the results in `artifacts/`. Needs `numpy`.
+
+```sh
+python python/src/cli/preflop_coach.py solve
+python python/src/cli/preflop_coach.py advise --hero BB --hand AQo --actions "UTG:r2.5"
+python python/src/cli/preflop_coach.py chart --hero BTN
+python python/src/cli/preflop_coach.py review configs/preflop_review_example.csv
+```
+
+- Hints are in Chinese by default; put `--lang en` before the command for English.
+- `--actions` lists raises and calls before hero acts (`f`, `c`, `r`, optional size).
+  Players who are not listed have folded.
+- `review` groups the EV lost in your own decisions by type of leak.
+- Stack, sizes and rake live in `configs/preflop_6max_100bb.json`; pass `--config` for others.
+
+What the model does and does not cover:
+
+- DCFR over 169 hand classes. The solver reports each player's best-response gain, which
+  measures convergence inside this abstraction only.
+- Flops are not solved. Pots that see a flop are valued as equity adjusted for position,
+  initiative, playability and stack-to-pot ratio. Those weights (`RealizationModel`) are
+  hand-tuned for 100bb, so close decisions and other stack depths are approximate.
+- No limps, no cold calls of 3-bets, one size per raise level, 5-bets are all-in, and at
+  most three players see a flop.
+- Intended for study away from the table; most sites ban real-time assistance.
+
+Tests: `python -m pytest python/tests`.
+
 ## Subgame JSON Format
 
 GUI exports a JSON file that both C++ solvers can load with `--config`. Key fields:
