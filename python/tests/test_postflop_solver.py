@@ -4,14 +4,23 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from algorithms.postflop_advice import TurnAnalyzer, advise, parse_range
-from algorithms.turn_cfr import TurnReference, turn_game
+from algorithms.postflop_advice import EarlyStreetAnalyzer, advise, parse_range, same_class
+from algorithms.postflop_cfr import PostflopReference, first_street
 from cli import postflop_coach
 from cli.postflop_coach import Line, build_config, parse_line, solve
 
 SOLVER = Path(__file__).resolve().parents[2] / "cpp/build/river_solver_optimized"
 needs_cpp = pytest.mark.skipif(not SOLVER.exists(), reason="C++ solver is not built")
 BOARD = ["Ks", "Th", "7s", "4d"]
+
+
+def flop_config(board, oop, ip, stack=3000, raises=1):
+    """One small size per street, so that the dense reference stays fast."""
+    config = build_config(
+        board, 1000, stack, [parse_range(oop), parse_range(ip)], Line(), [0.7], [1.0])
+    config.update(max_raises=raises, turn_max_raises=raises, river_max_raises=raises,
+                  turn_bet_sizes=[0.6], river_bet_sizes=[0.8], all_in_spr=0.9)
+    return config
 
 
 def small_config(stack=4000):
@@ -38,19 +47,95 @@ def run_cpp(config, folder, *extra):
 @pytest.mark.parametrize("stack, iterations", [(4000, 5), (4000, 150), (500, 40)])
 def test_cpp_exploitability_matches_reference(tmp_path, stack, iterations):
     config = small_config(stack)
-    reported, players = run_cpp(config, tmp_path, "--iters", str(iterations), "--dump-rivers")
-    reference = TurnReference(config)
+    reported, players = run_cpp(config, tmp_path, "--iters", str(iterations), "--dump-later")
+    reference = PostflopReference(config)
     reference.load_dump(players)
     assert reference.exploitability() == pytest.approx(reported, abs=0.02)
 
 
 @needs_cpp
+@pytest.mark.parametrize("stack, iterations", [(3000, 30), (700, 10)])
+def test_flop_exploitability_matches_reference(tmp_path, stack, iterations):
+    """Covers three streets, and flop all-ins with the short stack."""
+    config = flop_config(["Ks", "Ts", "7h"], "AsKh,QsJs,9s8h:0.3,7c7d",
+                         "KdTd,AhQh:0.5,6s5s,9s8h", stack)
+    reported, players = run_cpp(config, tmp_path, "--iters", str(iterations), "--dump-later")
+    reference = PostflopReference(config)
+    reference.load_dump(players)
+    assert reference.exploitability() == pytest.approx(reported, abs=0.05)
+
+
+@needs_cpp
+@pytest.mark.parametrize("board, cards", [
+    (["Ks", "Ts", "7h"], 36), (["Ks", "Ts", "7s"], 23), (["Ks", "Kh", "7d"], 37),
+    (["Ks", "Td", "7h"], 49),
+])
+def test_isomorphism_does_not_change_the_game(tmp_path, board, cards):
+    config = flop_config(board, "AA,KQ,QJ,98", "KT,AQ,65", raises=2)
+    # After a few iterations rounding has not yet pushed the two runs apart.
+    merged = run_cpp(config, tmp_path, "--iters", "3")
+    plain = run_cpp(config, tmp_path, "--iters", "3", "--no-isomorphism")
+    assert merged[0] == pytest.approx(plain[0], rel=2e-3)
+    for a, b in zip(merged[1], plain[1]):
+        for key, node in a["profile"].items():
+            np.testing.assert_allclose(node["evs"], b["profile"][key]["evs"], atol=3)
+    source = tmp_path / "game.json"
+    out = subprocess.run([str(SOLVER), "--config", str(source), "--iters", "1"],
+                         capture_output=True, text=True, check=True).stdout
+    assert f"next_cards={cards} " in out
+
+
+@needs_cpp
+def test_uneven_suits_switch_isomorphism_off(tmp_path):
+    config = flop_config(["Ks", "Ts", "7h"], "AcKc,QQ", "AK,99")
+    source = tmp_path / "game.json"
+    source.write_text(json.dumps(config))
+    out = subprocess.run([str(SOLVER), "--config", str(source), "--iters", "1"],
+                         capture_output=True, text=True, check=True).stdout
+    assert "next_cards=49 " in out
+
+
+@needs_cpp
+def test_memory_limit(tmp_path):
+    source = tmp_path / "game.json"
+    source.write_text(json.dumps(flop_config(["Ks", "Ts", "7h"], "random", "random")))
+    run = subprocess.run([str(SOLVER), "--config", str(source), "--max-memory-gb", "0.01"],
+                         capture_output=True, text=True, check=False)
+    assert run.returncode == 1 and "GB" in run.stderr
+
+
+@needs_cpp
+def test_flop_cache(tmp_path, monkeypatch):
+    config = flop_config(["Ks", "Ts", "7h"], "AK,77", "KT,AQ")
+    first = solve(config, SOLVER, 20, tmp_path)
+    monkeypatch.setattr(postflop_coach, "run_solver", lambda *_: pytest.fail("not cached"))
+    second = solve(config, SOLVER, 20, tmp_path)
+    assert first.exploitability() == second.exploitability()
+    assert len(list(tmp_path.iterdir())) == 1
+
+
+def test_same_class():
+    assert len(same_class("AsKs")) == 4
+    assert len(same_class("AsKd")) == 12
+    assert len(same_class("7c7d")) == 6
+
+
+def test_all_in_limit():
+    config = flop_config(["Ks", "Ts", "7h"], "AA", "KQ", stack=3000)
+    assert [a.amount for a in first_street(config).legal_actions(
+        first_street(config).initial_state())] == [0, 700]
+    config["stack"] = 900
+    assert [a.amount for a in first_street(config).legal_actions(
+        first_street(config).initial_state())] == [0, 700, 900]
+
+
+@needs_cpp
 def test_solvers_agree(tmp_path):
     config = small_config()
-    reported, players = run_cpp(config, tmp_path, "--iters", "150", "--dump-rivers")
-    cpp = TurnReference(config)
+    reported, players = run_cpp(config, tmp_path, "--iters", "150", "--dump-later")
+    cpp = PostflopReference(config)
     cpp.load_dump(players)
-    python = TurnReference(config)
+    python = PostflopReference(config)
     python.run(150)
     assert python.exploitability() < 12 and reported < 12
     # Best responses to two near-equilibria differ by at most their summed gaps.
@@ -69,11 +154,11 @@ def test_thread_count_does_not_change_the_result(tmp_path):
 def test_reported_evs_match_best_response(tmp_path):
     """Root EVs, maximized per hand, must add up to the best-response value."""
     config = small_config()
-    _, players = run_cpp(config, tmp_path, "--iters", "60", "--dump-rivers")
-    reference = TurnReference(config)
+    _, players = run_cpp(config, tmp_path, "--iters", "60", "--dump-later")
+    reference = PostflopReference(config)
     reference.load_dump(players)
     best = np.array(players[0]["profile"]["root"]["evs"]).max(axis=1)
-    deals = reference.weights[0] * (reference.compatible[0] @ reference.weights[1])
+    deals = reference.weights[0] * (reference.root.compatible[0] @ reference.weights[1])
     expected = reference.best_response_values()[0]
     assert best @ deals / deals.sum() == pytest.approx(expected, abs=0.05)
     for player in players:
@@ -86,12 +171,13 @@ def test_reported_evs_match_best_response(tmp_path):
 def test_turn_equity():
     config = build_config(["Kc", "7d", "4h", "2s"], 100, 100, [
         parse_range("KsAs,2c2h"), parse_range("KhKd,AcQc")], Line(), [1.0], [1.0])
-    analyzer = TurnAnalyzer(turn_game(config), {}, {}, 0.0)
+    analyzer = EarlyStreetAnalyzer(first_street(config), {}, {}, 0.0)
     names = [[set(h.cards) for h in side] for side in analyzer.game.hands]
     sets = next(i for i, c in enumerate(names[0]) if all(x % 13 == 0 for x in c))
     kings = next(i for i, c in enumerate(names[1]) if all(x % 13 == 11 for x in c))
+    assert analyzer.equity_row(1, kings)[sets] == pytest.approx(43 / 44)
     # A set of twos beats a set of kings only with the last two: 1 of 44 rivers.
-    assert analyzer._equity()[sets, kings] == pytest.approx(1 / 44)
+    assert analyzer.equity_row(0, sets)[kings] == pytest.approx(1 / 44)
 
 
 def test_closed_line():
@@ -143,18 +229,34 @@ def test_cli(capsys, lang):
         [*turn, "--hero", "oop", "--hand", "9s8s", "--turn-actions", "x x"],
         [*river, "--hero", "oop", "--hand", "KcJc", "--turn-actions", "x b6.5"],
         [*river, "--hero", "oop", "--hand", "KcJc", "--turn-actions", "b40 c"],
-        ["--board", "KsTh7s", "--hero", "oop", "--hand", "KcJc"],
+        ["--board", "KsTh", "--hero", "oop", "--hand", "KcJc"],
     ):
         assert run(*arguments)[0] == 2
 
 
 @needs_cpp
+def test_cli_through_all_streets(tmp_path, capsys):
+    base = ["--pot", "10", "--stack", "30", "--artifacts", str(tmp_path), "--hero", "oop",
+            "--hand", "AcKc", "--oop-range", "AK,QJs,77", "--ip-range", "KQ,KT,AQs,99"]
+    for arguments in (
+        ["--board", "KsTs7h", "--accuracy", "5", "--actions", "x b3.3"],
+        ["--board", "KsTs7h2c", "--flop-actions", "x b3.3 c"],
+        ["--board", "KsTs7h2c3d", "--flop-actions", "x b3.3 c", "--turn-actions", "x x"],
+    ):
+        assert postflop_coach.main([*base, *arguments]) == 0
+        out = capsys.readouterr().out
+        assert "{" not in out and "nan" not in out
+    for arguments in (
+        ["--board", "KsTs7h", "--flop-actions", "x x"],
+        ["--board", "KsTs7h2c3d", "--flop-actions", "x x"],
+    ):
+        assert postflop_coach.main([*base, *arguments]) == 2
+
+
+@needs_cpp
 def test_turn_action_narrows_the_river_range():
-    parser_args = type("Args", (), {
-        "bet_sizes": [0.75], "raise_sizes": [1.0], "accuracy": 1.0, "solver": SOLVER})()
     ranges = [parse_range("AK,99,QJs,3c2c"), parse_range("AK,KT,TT,55,A5s")]
-    narrowed, pot, stack = postflop_coach.narrow_by_turn(
-        ranges, BOARD, 1000, 4000, "x b7.5 c", parser_args)
+    narrowed, pot, stack = postflop_coach.narrow(ranges, BOARD, 1000, 4000, "x b7.5 c", SOLVER)
     assert (pot, stack) == (2500, 3250)
     called = narrowed[0]
     king = max(w for h, w in called.items() if "A" in h and "K" in h)

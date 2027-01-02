@@ -18,7 +18,7 @@ add_executable(river_solver_optimized
     src/mccfr.cpp
     src/subgame_config.cpp
     src/trainer.cpp
-    src/turn_solver.cpp
+    src/postflop_solver.cpp
     src/main.cpp
 )
 

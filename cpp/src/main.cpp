@@ -15,10 +15,10 @@
 #include <vector>
 
 #include "mccfr.h"
+#include "postflop_solver.h"
 #include "river_game.h"
 #include "subgame_config.h"
 #include "trainer.h"
-#include "turn_solver.h"
 
 namespace {
 struct Options {
@@ -42,8 +42,8 @@ struct Options {
     double target_exp = 0.0;
     std::string dump_strategy_path;
     bool dump_strategy_set = false;
-    bool dump_rivers = false;
-    int threads = 0;
+    bool dump_later = false;
+    PostflopOptions postflop;
 };
 
 void print_usage() {
@@ -56,7 +56,7 @@ void print_usage() {
     std::cout << "  Bet sizes: --bet-sizes 0.5,1 (comma-separated pot fractions)\n";
     std::cout << "  Checkpoints: --checkpoints 1024,2048,4096\n";
     std::cout << "  Strategy dump: --dump-strategy PATH\n";
-    std::cout << "  Turn subgames (four board cards; linear CFR only): --threads N --dump-rivers\n";
+    std::cout << "  Flop and turn subgames (always DCFR): --threads N --max-memory-gb X --no-isomorphism --dump-later\n";
 }
 
 std::vector<double> parse_doubles(const std::string &value) {
@@ -580,14 +580,14 @@ void run_mccfr(const RiverGame &game,
 }
 
 // Runs up to --iters iterations, stopping early once --target-exp is reached.
-int run_turn(const SubgameConfig &subgame, const Options &opts) {
+int run_postflop(const SubgameConfig &subgame, const Options &opts) {
     try {
-        TurnSolver solver(subgame, opts.threads);
-        std::cout << "turn: river_lines=" << solver.line_count() << " memory_mb=" << solver.memory_bytes() / 1000000
-                  << "\n";
+        PostflopSolver solver(subgame, opts.postflop);
+        std::cout << "postflop: lines=" << solver.line_count() << " next_cards=" << solver.card_count()
+                  << " memory_mb=" << solver.memory_bytes() / 1000000 << std::endl;
         auto start = std::chrono::steady_clock::now();
         int limit = static_cast<int>(opts.iters);
-        int step = opts.target_exp_set ? 20 : limit;
+        int step = opts.target_exp_set ? 10 : limit;
         double exp = 0.0;
         do {
             solver.run(std::min(step, limit - solver.iterations()));
@@ -597,7 +597,7 @@ int run_turn(const SubgameConfig &subgame, const Options &opts) {
                       << " pct_of_pot=" << 100.0 * exp / subgame.pot << " elapsed_sec=" << elapsed.count() << std::endl;
         } while (solver.iterations() < limit && !(opts.target_exp_set && exp <= opts.target_exp));
         if (opts.dump_strategy_set) {
-            solver.write_json(opts.dump_strategy_path, opts.dump_rivers);
+            solver.write_json(opts.dump_strategy_path, opts.dump_later);
         }
     } catch (const std::exception &error) {
         std::cerr << error.what() << "\n";
@@ -647,10 +647,15 @@ int main(int argc, char **argv) {
         } else if (arg == "--dump-strategy" && i + 1 < argc) {
             opts.dump_strategy_path = argv[++i];
             opts.dump_strategy_set = true;
-        } else if (arg == "--dump-rivers") {
-            opts.dump_rivers = true;
+        } else if (arg == "--dump-later") {
+            opts.dump_later = true;
+            opts.postflop.isomorphism = false;
+        } else if (arg == "--no-isomorphism") {
+            opts.postflop.isomorphism = false;
+        } else if (arg == "--max-memory-gb" && i + 1 < argc) {
+            opts.postflop.max_memory_gb = std::stod(argv[++i]);
         } else if (arg == "--threads" && i + 1 < argc) {
-            opts.threads = std::stoi(argv[++i]);
+            opts.postflop.threads = std::stoi(argv[++i]);
         } else if (arg == "--dcfr-alpha" && i + 1 < argc) {
             opts.dcfr.alpha = std::stod(argv[++i]);
         } else if (arg == "--dcfr-beta" && i + 1 < argc) {
@@ -697,8 +702,8 @@ int main(int argc, char **argv) {
         subgame.max_raises = opts.max_raises;
     }
 
-    if (subgame.board_cards.size() == 4) {
-        return run_turn(subgame, opts);
+    if (subgame.board_cards.size() == 3 || subgame.board_cards.size() == 4) {
+        return run_postflop(subgame, opts);
     }
 
     RiverConfig config;
@@ -711,6 +716,7 @@ int main(int argc, char **argv) {
     config.next_raises = subgame.next_raises;
     config.include_all_in = subgame.include_all_in;
     config.max_raises = subgame.max_raises;
+    config.all_in_spr = subgame.all_in_spr;
     if (!subgame.players[0].hands.empty()) {
         config.ranges[0] = subgame.players[0].hands;
         config.range_weights[0] = subgame.players[0].weights;

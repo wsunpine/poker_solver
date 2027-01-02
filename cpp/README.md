@@ -23,14 +23,18 @@ cmake --build cpp/build -j
 ```
 To load a subgame JSON file produced by the GUI, pass `--config path/to/subgame.json`.
 
-## Turn Subgames
+## Flop and Turn Subgames
 
-A config with four board cards solves the turn and all rivers with linear CFR on all cores.
-The config may add `river_bet_sizes`, `river_raise_sizes` and `river_max_raises`.
+A config with three or four board cards solves that street and all later ones with DCFR on
+all cores. Optional fields: `turn_bet_sizes`, `turn_raise_sizes`, `turn_max_raises`, the same
+for `river_`, and `all_in_spr` (offer all-in only up to that many pots).
 
 ```sh
-./cpp/build/river_solver_optimized --config turn.json --iters 1000 --target-exp 5 --dump-strategy out.json
+./cpp/build/river_solver_optimized --config flop.json --iters 1000 --target-exp 10 --dump-strategy out.json
 ```
 
-`--target-exp` is in chips, `--threads N` limits the cores, and `--dump-rivers` also writes
-every river strategy (large; meant for checking small ranges).
+- `--target-exp` is in chips and `--threads N` limits the cores.
+- `--max-memory-gb X` (default 10) refuses larger games before allocating them.
+- Later streets are stored in 16 bits. Cards that differ only by a suit swap are merged when
+  both ranges allow it; `--no-isomorphism` turns this off.
+- `--dump-later` also writes later streets (very large; meant for checking small games).

@@ -42,10 +42,13 @@ struct RiverConfig {
     std::array<std::vector<double>, 2> first_raises;
     std::array<std::vector<double>, 2> next_raises;
     bool include_all_in = true;
+    double all_in_spr = 1e18;
     int max_raises = 1000;
     std::array<std::vector<std::array<int, 2>>, 2> ranges{};
     std::array<std::vector<double>, 2> range_weights{};
 };
+
+constexpr double kNoSprLimit = 1e18;
 
 struct BettingConfig {
     int pot = 0;
@@ -54,6 +57,8 @@ struct BettingConfig {
     std::array<std::vector<double>, 2> first_raises;
     std::array<std::vector<double>, 2> next_raises;
     bool include_all_in = true;
+    // All-in is offered only when the raise would be at most this many pots.
+    double all_in_spr = kNoSprLimit;
     int max_raises = 1000;
 };
 
@@ -75,6 +80,7 @@ public:
     std::array<std::vector<double>, 2> first_raises;
     std::array<std::vector<double>, 2> next_raises;
     bool include_all_in = true;
+    double all_in_spr = 1e18;
     int max_raises = 1000;
 
     std::array<std::vector<Hand>, 2> hands;

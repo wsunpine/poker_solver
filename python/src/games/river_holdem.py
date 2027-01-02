@@ -144,6 +144,8 @@ class RiverHoldemConfig:
     oop_next_raises: Sequence[float] | None = None
     ip_next_raises: Sequence[float] | None = None
     include_all_in: bool = True
+    # All-in is offered only when the raise would be at most this many pots.
+    all_in_spr: float = math.inf
     max_raises: int = 1000
     ranges: Tuple[Sequence[str] | None, Sequence[str] | None] = (None, None)
     range_weights: Tuple[Sequence[float] | None, Sequence[float] | None] = (None, None)
@@ -242,7 +244,7 @@ class RiverHoldemGame:
                 bet_amount = min(bet_amount, remaining)
                 if bet_amount > 0:
                     amounts.append(bet_amount)
-            if self.include_all_in and remaining > 0:
+            if self.include_all_in and 0 < remaining <= self.config.all_in_spr * pot_total:
                 amounts.append(remaining)
             for amount in sorted(set(amounts)):
                 if amount > 0:
@@ -273,7 +275,7 @@ class RiverHoldemGame:
                 raise_amount = total_add - to_call
             if raise_amount > 0 and total_add > to_call:
                 amounts.append(raise_amount)
-        if self.include_all_in and remaining > to_call:
+        if self.include_all_in and 0 < remaining - to_call <= self.config.all_in_spr * pot_after_call:
             amounts.append(remaining - to_call)
         for amount in sorted(set(amounts)):
             actions.append(Action("r", amount))

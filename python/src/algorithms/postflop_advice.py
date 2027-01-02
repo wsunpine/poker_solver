@@ -1,15 +1,16 @@
-"""Advice from a solved heads-up river or turn subgame.
+"""Advice from a solved heads-up flop, turn or river subgame.
 
 River profiles come from the Python trainer or the C++ ``--dump-strategy`` file. Values
 are computed here with dense matrices, so the exploitability is an independent check of
-the solver that produced the profile. Turn profiles carry EVs computed by the C++ solver,
-because those depend on every river strategy.
+the solver that produced the profile. Flop and turn profiles carry EVs computed by the C++
+solver, because those depend on every later strategy.
 Player 0 is out of position. Amounts are in the game's integer chips. No rake.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import combinations
 
 import numpy as np
 from games.river_holdem import (
@@ -101,6 +102,12 @@ def class_range(names: list[str], weights: np.ndarray, minimum: float = 0.005) -
     }
 
 
+def same_class(hand: str) -> list[str]:
+    """Every combo of the hand's class, e.g. all four AKs for ``AsKs``."""
+    kind = "" if hand[0] == hand[2] else "s" if hand[1] == hand[3] else "o"
+    return [_canonical(c) for c in _class_combos(hand[0] + hand[2] + kind)]
+
+
 def action_token(action: Action) -> str:
     return action.label if action.label in "cf" else f"{action.label}{action.amount}"
 
@@ -114,19 +121,23 @@ class RiverAnalyzer:
         self.weights = [np.array(w) for w in game.hand_weights]
         cards = [np.array([hand.cards for hand in hands]) for hands in game.hands]
         compatible = (cards[0][:, None, :, None] != cards[1][None, :, None, :]).all(axis=(2, 3))
-        wins = self._equity() * compatible
-        # [player][hand, opponent hand]
+        # Matrices are [player][hand, opponent hand].
         self.compatible = [compatible.astype(float), compatible.T.astype(float)]
-        self.wins = [wins, (compatible - wins).T]
+        self._prepare()
         if self.weights[0] @ self.compatible[0] @ self.weights[1] <= 0:
             raise ValueError("The two ranges have no compatible hands")
 
-    def _equity(self) -> np.ndarray:
-        """Showdown equity of each out-of-position hand against each opposing hand."""
+    def _prepare(self) -> None:
         hands = self.game.hands
         order = {s: i for i, s in enumerate(sorted({h.strength for hs in hands for h in hs}))}
         strength = [np.array([order[h.strength] for h in side]) for side in hands]
-        return (np.sign(strength[0][:, None] - strength[1][None, :]) + 1) / 2
+        compatible = self.compatible[0]
+        wins = (np.sign(strength[0][:, None] - strength[1][None, :]) + 1) / 2 * compatible
+        self.wins = [wins, (compatible - wins).T]
+
+    def equity_row(self, player: int, row: int) -> np.ndarray:
+        """Showdown equity of one hand against each opposing hand, zero if they clash."""
+        return self.wins[player][row]
 
     def strategy(self, state: RiverState) -> np.ndarray:
         """Strategy at a node as [hand, action], ordered like ``legal_actions``."""
@@ -187,38 +198,40 @@ class RiverAnalyzer:
         return state, reach
 
 
-class TurnAnalyzer(RiverAnalyzer):
-    """A solved turn. ``evs`` has the same keys and layout as ``profile``."""
-
-    street = "turn"
+class EarlyStreetAnalyzer(RiverAnalyzer):
+    """A solved flop or turn. ``evs`` has the same keys and layout as ``profile``."""
 
     def __init__(
         self, game: RiverHoldemGame, profile: Profile, evs: Profile, exploitability: float
     ) -> None:
         self.evs = evs
         self._exploitability = exploitability
+        self.street = "flop" if len(game.board) == 3 else "turn"
         super().__init__(game, profile)
 
-    def _equity(self) -> np.ndarray:
-        """Average showdown equity over the river cards that neither hand holds."""
+    def _prepare(self) -> None:
+        pass  # equities depend on the runout and are computed per hand instead
+
+    def equity_row(self, player: int, row: int) -> np.ndarray:
+        """Average equity over every runout that neither hand blocks."""
         # preflop_equity numbers cards 4 * rank + suit; this module uses 13 * suit + rank.
         def recode(cards: np.ndarray) -> np.ndarray:
             return cards % 13 * 4 + cards // 13
 
-        hands = [recode(np.array([h.cards for h in side])) for side in self.game.hands]
-        board = recode(np.array(self.game.board))
-        total = np.zeros((len(hands[0]), len(hands[1])))
-        count = np.zeros_like(total)
-        for river in set(range(52)) - set(board.tolist()):
-            scores, alive = [], []
-            for side in hands:
-                shared = np.tile([*board, river], (len(side), 1))
-                scores.append(evaluate(np.concatenate([side, shared], axis=1)))
-                alive.append((side != river).all(axis=1))
-            live = np.outer(alive[0], alive[1])
-            total += (np.sign(scores[0][:, None] - scores[1][None, :]) + 1) / 2 * live
-            count += live
-        return total / count
+        hero = np.array(self.game.hands[player][row].cards)
+        villains = np.array([h.cards for h in self.game.hands[1 - player]])
+        board = np.array(self.game.board)
+        deck = [c for c in range(52) if c not in {*board.tolist(), *hero.tolist()}]
+        runouts = np.array(list(combinations(deck, 5 - len(board))))
+        boards = np.concatenate([np.tile(board, (len(runouts), 1)), runouts], axis=1)
+        mine = evaluate(recode(np.concatenate([np.tile(hero, (len(boards), 1)), boards], axis=1)))
+        out = np.zeros(len(villains))
+        for i in np.flatnonzero(self.compatible[player][row]):
+            live = (runouts[:, :, None] != villains[i]).all(axis=(1, 2))
+            other = np.tile(villains[i], (int(live.sum()), 1))
+            theirs = evaluate(recode(np.concatenate([other, boards[live]], axis=1)))
+            out[i] = ((np.sign(mine[live] - theirs) + 1) / 2).mean()
+        return out
 
     def action_evs(self, state: RiverState, row: int, villain: np.ndarray) -> np.ndarray:
         assert state.player is not None
@@ -231,11 +244,11 @@ class TurnAnalyzer(RiverAnalyzer):
         return self._exploitability
 
     def final_ranges(self, tokens: list[str]) -> list[dict[str, float]]:
-        """Both ranges after a turn line, as combo weights."""
+        """Both ranges after a line that ends the street, as combo weights."""
         out = []
         for hands, reach in zip(self.game.hands, self.reaches(tokens)[1]):
             if reach.max() <= 0:
-                raise ValueError("A player never takes this turn line in the solution")
+                raise ValueError("A player never takes this line in the solution")
             scaled = reach / reach.max()
             out.append({
                 card_str(h.cards[0]) + card_str(h.cards[1]): float(w)
@@ -280,7 +293,7 @@ def advise(analyzer: RiverAnalyzer, hand: str, tokens: list[str]) -> PostflopAdv
     if row is None:
         raise ValueError(f"{hand} is not in the range or uses a board card")
     villain = reach[1 - hero]
-    compatible, wins = analyzer.compatible[hero], analyzer.wins[hero]
+    compatible, wins = analyzer.compatible[hero], analyzer.equity_row(hero, row)
     live = compatible @ villain
     if live[row] <= 1e-12:
         raise ValueError("The opponent never takes this line in the solution")
@@ -299,7 +312,7 @@ def advise(analyzer: RiverAnalyzer, hand: str, tokens: list[str]) -> PostflopAdv
         keep = villain * (1 - analyzer.strategy(child)[:, names.index("f")])
         kept = compatible[row] @ keep
         folds.append(1 - kept / live[row])
-        called.append(wins[row] @ keep / kept if kept > 1e-12 else np.nan)
+        called.append(wins @ keep / kept if kept > 1e-12 else np.nan)
 
     frequencies = strategy[row]
     in_range = bool(reach[hero][row] / analyzer.weights[hero][row] >= IN_RANGE)
@@ -310,7 +323,7 @@ def advise(analyzer: RiverAnalyzer, hand: str, tokens: list[str]) -> PostflopAdv
         frequencies=frequencies,
         evs=values,
         range_frequencies=mass @ strategy / mass.sum() if mass.sum() > 0 else strategy.mean(axis=0),
-        equity=float(wins[row] @ villain / live[row]),
+        equity=float(wins @ villain / live[row]),
         in_range=in_range,
         best=int(np.argmax(frequencies if in_range else values)),
         to_call=max(state.contrib) - state.contrib[hero],

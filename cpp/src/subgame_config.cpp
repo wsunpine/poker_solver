@@ -390,6 +390,15 @@ SubgameConfig load_subgame_config(const std::string &path) {
     }
     config.include_all_in = read_bool_field(root, "include_all_in", config.include_all_in);
     config.max_raises = read_int_field(root, "max_raises", config.max_raises);
+    if (const JsonValue *spr = root.get("all_in_spr")) {
+        if (spr->type != JsonValue::Type::Number) {
+            throw std::runtime_error("all_in_spr must be a number");
+        }
+        config.all_in_spr = spr->number_value;
+    }
+    config.turn_bet_sizes = read_optional_number_array(root, "turn_bet_sizes");
+    config.turn_raise_sizes = read_optional_number_array(root, "turn_raise_sizes");
+    config.turn_max_raises = read_int_field(root, "turn_max_raises", config.max_raises);
     config.river_bet_sizes = read_optional_number_array(root, "river_bet_sizes");
     config.river_raise_sizes = read_optional_number_array(root, "river_raise_sizes");
     config.river_max_raises = read_int_field(root, "river_max_raises", config.max_raises);

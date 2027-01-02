@@ -1,12 +1,14 @@
-"""Heads-up turn and river coach: solve a spot with the C++ solver and explain the best play.
+"""Heads-up postflop coach: solve a spot with the C++ solver and explain the best play.
 
-Four board cards solve the turn, including every river. Five solve the river. For a river
-spot, ``--turn-actions`` first solves the turn and narrows both ranges by that line.
+Three, four or five board cards solve the flop, turn or river together with every later
+street. ``--flop-actions`` and ``--turn-actions`` first solve those earlier streets and
+narrow both ranges by their lines.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -30,11 +32,18 @@ ROOT = Path(__file__).resolve().parents[3]
 CHIPS = 100  # per big blind
 HERO_WEIGHT = 1e-4  # added when hero's hand is outside the given range
 CLOSE = 0.01  # of the pot
-TURN_ITERATIONS = 2000
+MAX_ITERATIONS = 2000
 # Defaults by street: accuracy in percent of the pot, and bet sizes as pot fractions.
-ACCURACY = {"turn": 0.5, "river": 0.3}
-BETS = {"turn": [0.33, 0.75, 1.5], "river": [0.33, 0.75, 1.5]}
-RIVER_BETS = [0.5, 1.0]  # inside a turn solve
+STREETS = {3: "flop", 4: "turn", 5: "river"}
+ACCURACY = {"flop": 1.0, "turn": 0.5, "river": 0.3}
+BETS = {"flop": [0.33, 0.75], "turn": [0.33, 0.75, 1.5], "river": [0.33, 0.75, 1.5]}
+RAISES = [1.0]
+# Later streets inside a flop or turn solve. The flop tree is kept small, and offers all-in
+# only when it is at most FLOP_ALL_IN pots.
+TURN_IN_FLOP = [0.75]
+RIVER_IN_FLOP = [0.75]
+RIVER_IN_TURN = [0.5, 1.0]
+FLOP_ALL_IN = 1.5
 Range = dict[str, float]
 Text = dict[str, str]
 
@@ -91,7 +100,7 @@ def parse_line(text: str, pot: int, stack: int, closed: bool = False) -> Line:
             raise ValueError(f"Cannot read action {token!r}; use x, b<bb> or r<bb total>")
         player = 1 - player
     if closed and not ended:
-        raise ValueError("The turn line must end with a call or two checks")
+        raise ValueError("An earlier street must end with a call or two checks")
     return line
 
 
@@ -109,12 +118,21 @@ def build_config(
         if not kept:
             raise ValueError("A range has no hands left on this board")
         players.append({"hands": list(kept), "weights": list(kept.values())})
+    street = STREETS[len(board)]
+    limit = 2 if street == "flop" else 3
     config: dict = {
         "board": board, "pot": pot, "stack": stack, "bet_sizes": bets,
-        "include_all_in": True, "max_raises": 3, "players": players,
+        "include_all_in": True, "players": players,
+        "max_raises": max(limit, sum(a.label in "br" for a in line.described)),
     }
-    if len(board) == 4:
-        config.update(river_bet_sizes=RIVER_BETS, river_raise_sizes=raises, river_max_raises=3)
+    if street == "turn":
+        config.update(river_bet_sizes=RIVER_IN_TURN, river_raise_sizes=RAISES, river_max_raises=3)
+    elif street == "flop":
+        config.update(
+            all_in_spr=FLOP_ALL_IN,
+            turn_bet_sizes=TURN_IN_FLOP, turn_raise_sizes=RAISES, turn_max_raises=2,
+            river_bet_sizes=RIVER_IN_FLOP, river_raise_sizes=RAISES, river_max_raises=2,
+        )
     for player, seat in enumerate(("oop", "ip")):
         config[f"{seat}_first_bets"] = bets + line.first_bets[player]
         config[f"{seat}_first_raises"] = raises + line.first_raises[player]
@@ -123,8 +141,10 @@ def build_config(
 
 
 def build_game(config: dict) -> RiverHoldemGame:
-    skip = ("players", "stack", "river_bet_sizes", "river_raise_sizes", "river_max_raises")
-    options = {k: v for k, v in config.items() if k not in skip}
+    options = {
+        k: v for k, v in config.items()
+        if k not in ("players", "stack") and not k.startswith(("turn_", "river_"))
+    }
     first, second = config["players"]
     return RiverHoldemGame(RiverHoldemConfig(
         **options,
@@ -134,13 +154,9 @@ def build_game(config: dict) -> RiverHoldemGame:
     ))
 
 
-def solve(config: dict, solver: Path, accuracy: float) -> pa.RiverAnalyzer:
-    """Run the C++ solver until exploitability is ``accuracy`` percent of the pot."""
-    if not solver.exists():
-        raise OSError(
-            f"{solver} not found. Build it with: "
-            "cmake -S cpp -B cpp/build && cmake --build cpp/build -j"
-        )
+def run_solver(config: dict, solver: Path, accuracy: float) -> dict:
+    """Run the C++ solver. Returns the players' strategies and the reported exploitability."""
+    is_river = len(config["board"]) == 5
     with tempfile.TemporaryDirectory() as folder:
         source, target = Path(folder) / "game.json", Path(folder) / "strategy.json"
         source.write_text(json.dumps(config), encoding="ascii")
@@ -148,13 +164,54 @@ def solve(config: dict, solver: Path, accuracy: float) -> pa.RiverAnalyzer:
             str(solver), "--config", str(source), "--algo", "lcfr",
             "--target-exp", str(config["pot"] * accuracy / 100), "--dump-strategy", str(target),
         ]
-        is_turn = len(config["board"]) == 4
-        if is_turn:
-            command += ["--iters", str(TURN_ITERATIONS)]
-        run = subprocess.run(command, capture_output=True, text=True, check=False)
+        if not is_river:
+            command += ["--iters", str(MAX_ITERATIONS)]
+        output = []
+        with subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        ) as run:
+            assert run.stdout is not None
+            for line in run.stdout:
+                output.append(line)
+                if len(config["board"]) == 3:  # slow enough to show progress
+                    print(line, end="", file=sys.stderr, flush=True)
         if run.returncode or not target.exists():
-            raise OSError(f"Solver failed: {run.stderr.strip() or run.stdout.strip()}")
-        players = json.loads(target.read_text(encoding="ascii"))["players"]
+            raise OSError("Solver failed: " + "".join(output).strip())
+        result = json.loads(target.read_text(encoding="ascii"))
+    if not is_river:
+        result["exploitability"] = float(
+            "".join(output).rsplit("exploitability_chips=", 1)[1].split()[0]
+        )
+    return result
+
+
+def solve(
+    config: dict, solver: Path, accuracy: float, cache: Path | None = None
+) -> pa.RiverAnalyzer:
+    """Solve until exploitability is ``accuracy`` percent of the pot.
+
+    Flops take long enough that their results are kept in ``cache``.
+    """
+    if not solver.exists():
+        raise OSError(
+            f"{solver} not found. Build it with: "
+            "cmake -S cpp -B cpp/build && cmake --build cpp/build -j"
+        )
+    saved = None
+    if cache is not None and len(config["board"]) == 3:
+        built = solver.stat()
+        identity = json.dumps([config, accuracy, built.st_size, built.st_mtime_ns])
+        saved = cache / f"{hashlib.sha256(identity.encode()).hexdigest()[:24]}.json"
+    if saved is not None and saved.exists():
+        result = json.loads(saved.read_text(encoding="ascii"))
+    else:
+        result = run_solver(config, solver, accuracy)
+        if saved is not None:
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            partial = saved.with_suffix(f".{os.getpid()}.tmp")
+            partial.write_text(json.dumps(result), encoding="ascii")
+            partial.replace(saved)
+    players = result["players"]
     game = build_game(config)
     for hands, player in zip(game.hands, players):
         if [card_str(h.cards[0]) + card_str(h.cards[1]) for h in hands] != player["hands"]:
@@ -166,26 +223,26 @@ def solve(config: dict, solver: Path, accuracy: float) -> pa.RiverAnalyzer:
             for p, player in enumerate(players)
         }
 
-    if is_turn:
-        reported = run.stdout.rsplit("exploitability_chips=", 1)[1].split()[0]
-        return pa.TurnAnalyzer(game, table("strategy"), table("evs"), float(reported))
-    return pa.RiverAnalyzer(game, table("strategy"))
+    if len(config["board"]) == 5:
+        return pa.RiverAnalyzer(game, table("strategy"))
+    return pa.EarlyStreetAnalyzer(
+        game, table("strategy"), table("evs"), result["exploitability"]
+    )
 
 
-def narrow_by_turn(
+def narrow(
     ranges: list[Range], board: list[str], pot: int, stack: int, actions: str,
-    args: argparse.Namespace,
+    solver: Path, cache: Path | None = None,
 ) -> tuple[list[Range], int, int]:
-    """Solve the turn and return the ranges, pot and stack that reach the river."""
+    """Solve an earlier street and return the ranges, pot and stack that see the next card."""
     line = parse_line(actions, pot, stack, closed=True)
     paid = line.paid[0]
     if paid >= stack:
-        raise ValueError("Both players are all-in on the turn; there is no river decision")
-    config = build_config(
-        board, pot, stack, ranges, line, args.bet_sizes or BETS["turn"], args.raise_sizes
-    )
-    analyzer = solve(config, args.solver, args.accuracy or ACCURACY["turn"])
-    assert isinstance(analyzer, pa.TurnAnalyzer)
+        raise ValueError("Both players are all-in earlier, so there is no decision left")
+    street = STREETS[len(board)]
+    config = build_config(board, pot, stack, ranges, line, BETS[street], RAISES)
+    analyzer = solve(config, solver, ACCURACY[street], cache)
+    assert isinstance(analyzer, pa.EarlyStreetAnalyzer)
     return analyzer.final_ranges(line.tokens), pot + 2 * paid, stack - paid
 
 
@@ -270,11 +327,11 @@ def reasons(advice: pa.PostflopAdvice, street: str, text: Text) -> list[str]:
                 mdf=100 * (1 - advice.to_call / advice.pot),
                 defend=100 * (1 - advice.range_frequencies[fold]),
             ))
-        if street == "turn":
+        if street != "river":
             if label == "c" and advice.equity < odds:
-                out.append(text["reason_implied"])
+                out.append(text["reason_implied_" + street])
             elif label == "f" and advice.equity > odds:
-                out.append(text["reason_unrealized"])
+                out.append(text["reason_unrealized_" + street])
         elif label == "c" and advice.equity < 0.5:
             out.append(text["reason_catch"])
     else:
@@ -311,23 +368,23 @@ def sizes(text: str) -> list[float]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--board", required=True, help='Four or five cards, e.g. "Ks Th 7s 4d"')
+    parser.add_argument("--board", required=True, help='Three to five cards, e.g. "Ks Th 7s"')
     parser.add_argument("--hero", required=True, choices=("oop", "ip"))
     parser.add_argument("--hand", required=True, help="AsKd")
-    parser.add_argument("--pot", required=True, type=float, help="Pot at the start of the street, in bb")
-    parser.add_argument("--stack", required=True, type=float, help="Effective stack left, in bb")
+    parser.add_argument("--pot", required=True, type=float, help="Pot at the start of the street, or of the earliest one with actions, in bb")
+    parser.add_argument("--stack", required=True, type=float, help="Effective stack left at the same point, in bb")
     parser.add_argument("--actions", default="", help='Line so far: "x b6 r20" (raise to 20bb)')
     parser.add_argument(
-        "--turn-actions",
-        help='River only: turn line such as "x b6 c". --pot and --stack then refer to the turn',
+        "--flop-actions", help='Earlier flop line, e.g. "x b2 c"; narrows both ranges'
     )
+    parser.add_argument("--turn-actions", help="Earlier turn line, likewise")
     parser.add_argument("--oop-range", help='"TT+,A2s+,KQo:0.5,AsKd", or @file')
     parser.add_argument("--ip-range")
     parser.add_argument("--preflop", help='Start from preflop ranges, e.g. "BTN:r BB:c"')
-    parser.add_argument("--bet-sizes", type=sizes, help="Pot fractions, default 0.33,0.75,1.5")
-    parser.add_argument("--raise-sizes", type=sizes, default=[1.0])
+    parser.add_argument("--bet-sizes", type=sizes, help="Pot fractions on this street; default 0.33,0.75,1.5 (flop 0.33,0.75)")
+    parser.add_argument("--raise-sizes", type=sizes, default=RAISES)
     parser.add_argument(
-        "--accuracy", type=float, help="Percent of pot; default 0.5 on the turn, 0.3 on the river"
+        "--accuracy", type=float, help="Percent of pot; default 1 flop, 0.5 turn, 0.3 river"
     )
     parser.add_argument("--solver", type=Path, default=ROOT / "cpp/build/river_solver_optimized")
     parser.add_argument("--config", type=Path, default=ROOT / "configs/preflop_6max_100bb.json")
@@ -344,32 +401,43 @@ def main(argv: list[str] | None = None) -> int:
         hand = args.hand[:1].upper() + args.hand[1:2].lower()
         hand += args.hand[2:3].upper() + args.hand[3:].lower()
         hand = "".join(card_str(c) for c in parse_hand(hand))
-        if len(cards) not in (8, 10) or len({*board, hand[:2], hand[2:]}) != len(board) + 2:
-            raise ValueError("Need four or five board cards and a hand, all different")
-        street = "turn" if len(board) == 4 else "river"
-        if street == "turn" and args.turn_actions:
-            raise ValueError("--turn-actions needs five board cards; use --actions on the turn")
+        if len(cards) not in (6, 8, 10) or len({*board, hand[:2], hand[2:]}) != len(board) + 2:
+            raise ValueError("Need three to five board cards and a hand, all different")
+        street = STREETS[len(board)]
+        earlier = [args.flop_actions, args.turn_actions][: len(board) - 3]
+        if (args.flop_actions and street == "flop") or (args.turn_actions and street != "river"):
+            raise ValueError("Use --actions for the current street")
+        if args.flop_actions and not all(earlier):
+            raise ValueError("--flop-actions on the river also needs --turn-actions")
         pot, stack = round(args.pot * CHIPS), round(args.stack * CHIPS)
         if pot <= 0 or stack <= 0 or not 0.05 <= (args.accuracy or 1) <= 10:
             raise ValueError("--pot and --stack must be positive, --accuracy 0.05 to 10")
         ranges = load_ranges(args)
-        notes = [text["note_preflop"]] if args.preflop else []
-        if args.turn_actions:
-            ranges, pot, stack = narrow_by_turn(
-                ranges, board[:4], pot, stack, args.turn_actions, args
-            )
+        notes = []
+        if args.preflop and street != "flop" and not args.flop_actions:
+            notes.append(text["note_preflop"])
+        cache = args.artifacts / "postflop"
+        for count, actions in enumerate(earlier, start=3):
+            if actions:
+                ranges, pot, stack = narrow(
+                    ranges, board[:count], pot, stack, actions, args.solver, cache
+                )
+        if any(earlier):
             notes.append(text["note_narrowed"])
         line = parse_line(args.actions, pot, stack)
         hero = int(args.hero == "ip")
         if len(line.tokens) % 2 != hero:
             raise ValueError("It is not hero's turn after these actions (OOP acts first)")
         if not ranges[hero].get(hand):
+            # Add the whole class: suit-symmetric ranges solve much faster.
+            for combo in pa.same_class(hand):
+                ranges[hero].setdefault(combo, HERO_WEIGHT)
             ranges[hero][hand] = HERO_WEIGHT
             notes.append(text["note_added"])
         config = build_config(
             board, pot, stack, ranges, line, args.bet_sizes or BETS[street], args.raise_sizes
         )
-        analyzer = solve(config, args.solver, args.accuracy or ACCURACY[street])
+        analyzer = solve(config, args.solver, args.accuracy or ACCURACY[street], cache)
         advice = pa.advise(analyzer, hand, line.tokens)
     except (ValueError, OSError) as error:
         print(error, file=sys.stderr)

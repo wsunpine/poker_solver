@@ -33,6 +33,7 @@ std::vector<Action> legal_actions(const State &state,
                                   int stack,
                                   const std::vector<double> &bet_sizes,
                                   bool include_all_in,
+                                  double all_in_spr,
                                   int max_raises) {
     if (is_terminal(state)) {
         return {};
@@ -60,7 +61,7 @@ std::vector<Action> legal_actions(const State &state,
                 amounts.push_back(bet_amount);
             }
         }
-        if (include_all_in && remaining > 0) {
+        if (include_all_in && remaining > 0 && remaining <= all_in_spr * pot) {
             amounts.push_back(remaining);
         }
         std::sort(amounts.begin(), amounts.end());
@@ -95,7 +96,7 @@ std::vector<Action> legal_actions(const State &state,
             amounts.push_back(raise_amount);
         }
     }
-    if (include_all_in && remaining > to_call) {
+    if (include_all_in && remaining > to_call && remaining - to_call <= all_in_spr * pot_after_call) {
         amounts.push_back(remaining - to_call);
     }
     std::sort(amounts.begin(), amounts.end());
@@ -199,6 +200,7 @@ RiverGame::RiverGame(const RiverConfig &config) {
         next_raises[player] = pick(config.next_raises[player]);
     }
     include_all_in = config.include_all_in;
+    all_in_spr = config.all_in_spr;
     max_raises = config.max_raises;
 
     for (int player = 0; player < 2; ++player) {
@@ -264,6 +266,7 @@ Tree RiverGame::build_tree() const {
     config.first_raises = first_raises;
     config.next_raises = next_raises;
     config.include_all_in = include_all_in;
+    config.all_in_spr = all_in_spr;
     config.max_raises = max_raises;
     return build_betting_tree(config);
 }
@@ -303,7 +306,8 @@ Tree build_betting_tree(const BettingConfig &config) {
                             : state.raises == 1 ? config.first_raises[state.player]
                                                 : config.next_raises[state.player];
         auto actions =
-            legal_actions(state, config.pot, config.stack, sizes, config.include_all_in, config.max_raises);
+            legal_actions(state, config.pot, config.stack, sizes, config.include_all_in,
+                          config.all_in_spr, config.max_raises);
         tree.nodes[index].action_count = static_cast<int>(actions.size());
         tree.nodes[index].next.assign(actions.size(), -1);
         max_actions = std::max(max_actions, tree.nodes[index].action_count);
