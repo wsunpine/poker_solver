@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from itertools import combinations
 from typing import Dict, Iterable, List, Sequence, Tuple
@@ -100,6 +101,11 @@ def evaluate_7(cards: Sequence[int]) -> Tuple[int, ...]:
     if best is None:
         raise ValueError("No cards to evaluate")
     return best
+
+
+def round_chips(amount: float) -> int:
+    """Round half up like the C++ solver; ``round`` would send 412.5 to 412."""
+    return math.floor(amount + 0.5)
 
 
 @dataclass(frozen=True)
@@ -230,7 +236,7 @@ class RiverHoldemGame:
                 sizes = self.ip_first_bets
             amounts = []
             for size in sizes:
-                bet_amount = int(round(pot_total * size))
+                bet_amount = round_chips(pot_total * size)
                 if bet_amount <= 0:
                     continue
                 bet_amount = min(bet_amount, remaining)
@@ -258,7 +264,7 @@ class RiverHoldemGame:
         amounts = []
         for size in sizes:
             # Raise size is computed on pot after calling; amount is the extra beyond the call.
-            raise_amount = int(round(pot_after_call * size))
+            raise_amount = round_chips(pot_after_call * size)
             if raise_amount <= 0:
                 continue
             total_add = to_call + raise_amount
