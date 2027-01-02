@@ -21,6 +21,10 @@ struct SubgameConfig {
     bool include_all_in = true;
     int max_raises = 1000;
     std::array<SubgamePlayerConfig, 2> players;
+    // Turn subgames only (four board cards). Empty sizes fall back to bet_sizes.
+    std::vector<double> river_bet_sizes;
+    std::vector<double> river_raise_sizes;
+    int river_max_raises = 1000;
 };
 
 SubgameConfig load_subgame_config(const std::string &path);

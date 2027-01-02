@@ -5,7 +5,7 @@ This repository builds a no-limit Texas hold'em river subgame solver, starting w
 ## Repository Layout
 
 - `python/` reference implementation (algorithms, games, CLI tooling).
-- `cpp/` optimized C++ river solver.
+- `cpp/` optimized C++ river and turn solver.
 
 Contributor guide: see `AGENTS.md`.
 
@@ -61,23 +61,33 @@ What the model does and does not cover:
   most three players see a flop.
 - Intended for study away from the table; most sites ban real-time assistance.
 
-## Heads-Up River Coach
+## Heads-Up Turn and River Coach
 
-Solves one river spot with the C++ solver (build it first, see Quick Start) and explains
-the best play. Typical spots take about a second.
+Solves one spot with the C++ solver (build it first, see Quick Start) and explains the best
+play. Four board cards solve the turn together with every river card; five solve the river.
+On 4 cores a river spot takes about a second and a turn spot 2 to 15, depending on ranges.
 
 ```sh
-python python/src/cli/river_coach.py --board "Ks Th 7s 4d 2s" --pot 20 --stack 60 \
-  --hero oop --hand KcJd --actions "x b15" \
-  --oop-range "22+,A2s+,K8s+,QTs+,ATo+,KTo+" --ip-range "22+,A2s+,K5s+,Q9s+,A8o+,KTo+"
+# Turn decision
+python python/src/cli/postflop_coach.py --board "Ks Th 7s 4d" --pot 10 --stack 60 \
+  --hero oop --hand 9s8s --actions "x b7.5" \
+  --oop-range "22+,A2s+,K8s+,QTs+,98s,ATo+,KTo+" --ip-range "22+,A2s+,K5s+,Q9s+,A8o+,KTo+"
+
+# River decision; the turn is solved first so its action narrows both ranges
+python python/src/cli/postflop_coach.py --board "Ks Th 7s 4d 2c" --pot 10 --stack 60 \
+  --turn-actions "x b7.5 c" --hero oop --hand KcJd --actions "x b18" \
+  --oop-range "22+,A2s+,K8s+,QTs+,98s,ATo+,KTo+" --ip-range "22+,A2s+,K5s+,Q9s+,A8o+,KTo+"
 ```
 
-- Amounts are in big blinds. Actions: `x` check, `b15` bet 15, `r40` raise to 40. Sizes
-  in the line are added to the betting tree exactly.
+- Amounts are in big blinds. Actions: `x` check, `b15` bet 15, `r40` raise to 40, `c` call.
+  Sizes in the line are added to the betting tree exactly.
+- With `--turn-actions`, `--pot` and `--stack` are the amounts at the start of the turn.
 - Ranges accept `TT+`, `A2s+`, `KQo:0.5`, `AsKd`, or `@file`. `--preflop "BTN:r BB:c"`
-  starts from the preflop solution instead, but ignores flop and turn action.
-- Exploitability is recomputed in Python independently of the C++ solver.
-- No rake, and both players have the same stack.
+  starts from the preflop solution instead, but ignores flop action.
+- River exploitability is recomputed in Python on every run. Turn exploitability is reported
+  by the C++ solver; the tests check it against `algorithms/turn_cfr.py`.
+- No rake, and both players have the same stack. Inside a turn solve, rivers use 50% pot,
+  100% pot and all-in bets.
 
 Tests: `python -m pytest python/tests`.
 

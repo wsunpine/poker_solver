@@ -390,6 +390,9 @@ SubgameConfig load_subgame_config(const std::string &path) {
     }
     config.include_all_in = read_bool_field(root, "include_all_in", config.include_all_in);
     config.max_raises = read_int_field(root, "max_raises", config.max_raises);
+    config.river_bet_sizes = read_optional_number_array(root, "river_bet_sizes");
+    config.river_raise_sizes = read_optional_number_array(root, "river_raise_sizes");
+    config.river_max_raises = read_int_field(root, "river_max_raises", config.max_raises);
     parse_players(root, config);
     return config;
 }

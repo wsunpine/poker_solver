@@ -47,6 +47,19 @@ struct RiverConfig {
     std::array<std::vector<double>, 2> range_weights{};
 };
 
+struct BettingConfig {
+    int pot = 0;
+    int stack = 0;
+    std::array<std::vector<double>, 2> first_bets;
+    std::array<std::vector<double>, 2> first_raises;
+    std::array<std::vector<double>, 2> next_raises;
+    bool include_all_in = true;
+    int max_raises = 1000;
+};
+
+// One street of heads-up betting, nodes in breadth-first order.
+Tree build_betting_tree(const BettingConfig &config);
+
 class RiverGame {
 public:
     explicit RiverGame(const RiverConfig &config);

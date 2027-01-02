@@ -257,6 +257,18 @@ std::vector<Hand> RiverGame::build_hands(const std::vector<std::array<int, 2>> &
 }
 
 Tree RiverGame::build_tree() const {
+    BettingConfig config;
+    config.pot = base_pot;
+    config.stack = stack;
+    config.first_bets = first_bets;
+    config.first_raises = first_raises;
+    config.next_raises = next_raises;
+    config.include_all_in = include_all_in;
+    config.max_raises = max_raises;
+    return build_betting_tree(config);
+}
+
+Tree build_betting_tree(const BettingConfig &config) {
     Tree tree;
     tree.nodes.reserve(512);
     std::vector<State> states;
@@ -287,10 +299,11 @@ Tree RiverGame::build_tree() const {
             continue;
         }
 
-        const auto &sizes = state.raises == 0   ? first_bets[state.player]
-                            : state.raises == 1 ? first_raises[state.player]
-                                                : next_raises[state.player];
-        auto actions = legal_actions(state, base_pot, stack, sizes, include_all_in, max_raises);
+        const auto &sizes = state.raises == 0   ? config.first_bets[state.player]
+                            : state.raises == 1 ? config.first_raises[state.player]
+                                                : config.next_raises[state.player];
+        auto actions =
+            legal_actions(state, config.pot, config.stack, sizes, config.include_all_in, config.max_raises);
         tree.nodes[index].action_count = static_cast<int>(actions.size());
         tree.nodes[index].next.assign(actions.size(), -1);
         max_actions = std::max(max_actions, tree.nodes[index].action_count);

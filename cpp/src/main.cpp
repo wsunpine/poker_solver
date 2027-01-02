@@ -18,6 +18,7 @@
 #include "river_game.h"
 #include "subgame_config.h"
 #include "trainer.h"
+#include "turn_solver.h"
 
 namespace {
 struct Options {
@@ -41,6 +42,8 @@ struct Options {
     double target_exp = 0.0;
     std::string dump_strategy_path;
     bool dump_strategy_set = false;
+    bool dump_rivers = false;
+    int threads = 0;
 };
 
 void print_usage() {
@@ -53,6 +56,7 @@ void print_usage() {
     std::cout << "  Bet sizes: --bet-sizes 0.5,1 (comma-separated pot fractions)\n";
     std::cout << "  Checkpoints: --checkpoints 1024,2048,4096\n";
     std::cout << "  Strategy dump: --dump-strategy PATH\n";
+    std::cout << "  Turn subgames (four board cards; linear CFR only): --threads N --dump-rivers\n";
 }
 
 std::vector<double> parse_doubles(const std::string &value) {
@@ -574,6 +578,33 @@ void run_mccfr(const RiverGame &game,
         write_strategy_json(dump_path, game, profiles);
     }
 }
+
+// Runs up to --iters iterations, stopping early once --target-exp is reached.
+int run_turn(const SubgameConfig &subgame, const Options &opts) {
+    try {
+        TurnSolver solver(subgame, opts.threads);
+        std::cout << "turn: river_lines=" << solver.line_count() << " memory_mb=" << solver.memory_bytes() / 1000000
+                  << "\n";
+        auto start = std::chrono::steady_clock::now();
+        int limit = static_cast<int>(opts.iters);
+        int step = opts.target_exp_set ? 20 : limit;
+        double exp = 0.0;
+        do {
+            solver.run(std::min(step, limit - solver.iterations()));
+            exp = solver.exploitability();
+            std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+            std::cout << "iters=" << solver.iterations() << " exploitability_chips=" << exp
+                      << " pct_of_pot=" << 100.0 * exp / subgame.pot << " elapsed_sec=" << elapsed.count() << std::endl;
+        } while (solver.iterations() < limit && !(opts.target_exp_set && exp <= opts.target_exp));
+        if (opts.dump_strategy_set) {
+            solver.write_json(opts.dump_strategy_path, opts.dump_rivers);
+        }
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << "\n";
+        return 1;
+    }
+    return 0;
+}
 }
 
 int main(int argc, char **argv) {
@@ -616,6 +647,10 @@ int main(int argc, char **argv) {
         } else if (arg == "--dump-strategy" && i + 1 < argc) {
             opts.dump_strategy_path = argv[++i];
             opts.dump_strategy_set = true;
+        } else if (arg == "--dump-rivers") {
+            opts.dump_rivers = true;
+        } else if (arg == "--threads" && i + 1 < argc) {
+            opts.threads = std::stoi(argv[++i]);
         } else if (arg == "--dcfr-alpha" && i + 1 < argc) {
             opts.dcfr.alpha = std::stod(argv[++i]);
         } else if (arg == "--dcfr-beta" && i + 1 < argc) {
@@ -660,6 +695,10 @@ int main(int argc, char **argv) {
     }
     if (opts.max_raises_set) {
         subgame.max_raises = opts.max_raises;
+    }
+
+    if (subgame.board_cards.size() == 4) {
+        return run_turn(subgame, opts);
     }
 
     RiverConfig config;

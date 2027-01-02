@@ -2,11 +2,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from algorithms.postflop_advice import RiverAnalyzer, advise, class_range, parse_range
 from algorithms.preflop_advice import LineError, flop_ranges
-from algorithms.river_advice import RiverAnalyzer, advise, class_range, parse_range
 from algorithms.vector_cfr import VectorCFRConfig, VectorCFRTrainer
-from cli import river_coach
-from cli.river_coach import Line, build_config, build_game, parse_line, solve
+from cli import postflop_coach
+from cli.postflop_coach import Line, build_config, build_game, parse_line, solve
 from games.preflop_holdem import HAND_CLASSES
 
 SOLVER = Path(__file__).resolve().parents[2] / "cpp/build/river_solver_optimized"
@@ -123,16 +123,16 @@ def test_cli(capsys, lang):
         ("ip", "QdJd", "x b6 r25"), ("oop", "3c3d", "x b60"),
     ]:
         command = ["--hero", hero, "--hand", hand, "--actions", actions]
-        assert river_coach.main(base + command) == 0
+        assert postflop_coach.main(base + command) == 0
         out = capsys.readouterr().out
         assert "{" not in out and "nan" not in out
     for hero, hand, actions in [("ip", "AsQs", ""), ("oop", "KsQd", ""), ("oop", "AcAd", "x x")]:
-        assert river_coach.main(base + ["--hero", hero, "--hand", hand, "--actions", actions]) == 2
+        assert postflop_coach.main(base + ["--hero", hero, "--hand", hand, "--actions", actions]) == 2
 
 
 def test_locales_match():
     import json
 
-    folder = Path(river_coach.__file__).parent / "locales"
-    zh, en = (json.loads((folder / f"river_{x}.json").read_text("ascii")) for x in ("zh", "en"))
+    folder = Path(postflop_coach.__file__).parent / "locales"
+    zh, en = (json.loads((folder / f"postflop_{x}.json").read_text("ascii")) for x in ("zh", "en"))
     assert zh.keys() == en.keys()

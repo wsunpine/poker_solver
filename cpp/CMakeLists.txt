@@ -18,10 +18,13 @@ add_executable(river_solver_optimized
     src/mccfr.cpp
     src/subgame_config.cpp
     src/trainer.cpp
+    src/turn_solver.cpp
     src/main.cpp
 )
 
 target_include_directories(river_solver_optimized PRIVATE src)
+find_package(Threads REQUIRED)
+target_link_libraries(river_solver_optimized PRIVATE Threads::Threads)
 if(CFR_USE_DOUBLE)
     target_compile_definitions(river_solver_optimized PRIVATE CFR_USE_DOUBLE)
 endif()
