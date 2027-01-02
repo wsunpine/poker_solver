@@ -16,6 +16,7 @@ from games.preflop_holdem import (
     HAND_CLASSES,
     NUM_CLASSES,
     POSITIONS,
+    POSTFLOP_ORDER,
     RAISE,
     SB,
     Node,
@@ -116,18 +117,27 @@ def locate(solution: Solution, hero: str, actions: str) -> Spot:
 
     Players who are not mentioned are assumed to have folded in turn.
     """
-    nodes = solution.nodes
     hero_id = _position(hero)
+    index, line, notes = _follow(solution, actions, hero_id)
+    return Spot(_fold_until(solution.nodes, index, hero_id, hero_id), line, notes)
+
+
+def _fold_until(nodes: list[Node], index: int, target: int, hero_id: int | None) -> int:
+    while nodes[index].actor != target:
+        if nodes[index].is_terminal or nodes[index].actor == hero_id:
+            raise LineError("order", pos=POSITIONS[target])
+        index = nodes[index].children[FOLD]
+    return index
+
+
+def _follow(
+    solution: Solution, actions: str, hero_id: int | None
+) -> tuple[int, list[tuple[int, int]], list[tuple[str, float, float]]]:
+    """Walk the listed actions and return the node reached, the line and size notes."""
+    nodes = solution.nodes
     index = 0
     line: list[tuple[int, int]] = []
     notes: list[tuple[str, float, float]] = []
-
-    def fold_until(index: int, target: int) -> int:
-        while nodes[index].actor != target:
-            if nodes[index].is_terminal or nodes[index].actor == hero_id:
-                raise LineError("order", pos=POSITIONS[target])
-            index = nodes[index].children[FOLD]
-        return index
 
     for token in actions.replace(",", " ").split():
         name, _, code = token.partition(":")
@@ -135,7 +145,7 @@ def locate(solution: Solution, hero: str, actions: str) -> Spot:
         if not code or code[0].lower() not in ACTION_CODES:
             raise LineError("syntax", token=token)
         action = ACTION_CODES.index(code[0].lower())
-        index = fold_until(index, player)
+        index = _fold_until(nodes, index, player, hero_id)
         node = nodes[index]
         if action not in node.children:
             raise _unavailable(node, action)
@@ -150,7 +160,19 @@ def locate(solution: Solution, hero: str, actions: str) -> Spot:
             modeled = nodes[index].invested[player]
             if abs(actual - modeled) > 0.25 * modeled:
                 notes.append((POSITIONS[player], actual, modeled))
-    return Spot(fold_until(index, hero_id), line, notes)
+    return index, line, notes
+
+
+def flop_ranges(solution: Solution, actions: str) -> list[tuple[str, np.ndarray]]:
+    """Class weights of the two players who see the flop, out of position first."""
+    index, _, _ = _follow(solution, actions, None)
+    while not solution.nodes[index].is_terminal:
+        index = solution.nodes[index].children[FOLD]
+    live = solution.nodes[index].live
+    if len(live) != 2:
+        raise LineError("not_heads_up", actions=actions)
+    order = sorted(live, key=lambda p: POSTFLOP_ORDER[p])
+    return [(POSITIONS[p], solution.own_reach(index, p)) for p in order]
 
 
 def _position(name: str) -> int:

@@ -61,6 +61,24 @@ What the model does and does not cover:
   most three players see a flop.
 - Intended for study away from the table; most sites ban real-time assistance.
 
+## Heads-Up River Coach
+
+Solves one river spot with the C++ solver (build it first, see Quick Start) and explains
+the best play. Typical spots take about a second.
+
+```sh
+python python/src/cli/river_coach.py --board "Ks Th 7s 4d 2s" --pot 20 --stack 60 \
+  --hero oop --hand KcJd --actions "x b15" \
+  --oop-range "22+,A2s+,K8s+,QTs+,ATo+,KTo+" --ip-range "22+,A2s+,K5s+,Q9s+,A8o+,KTo+"
+```
+
+- Amounts are in big blinds. Actions: `x` check, `b15` bet 15, `r40` raise to 40. Sizes
+  in the line are added to the betting tree exactly.
+- Ranges accept `TT+`, `A2s+`, `KQo:0.5`, `AsKd`, or `@file`. `--preflop "BTN:r BB:c"`
+  starts from the preflop solution instead, but ignores flop and turn action.
+- Exploitability is recomputed in Python independently of the C++ solver.
+- No rake, and both players have the same stack.
+
 Tests: `python -m pytest python/tests`.
 
 ## Subgame JSON Format
