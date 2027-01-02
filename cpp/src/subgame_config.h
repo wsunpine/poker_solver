@@ -14,6 +14,10 @@ struct SubgameConfig {
     int pot = 1000;
     int stack = 9500;
     std::vector<double> bet_sizes{0.5, 1.0};
+    // Per-player sizes (0 = out of position); empty means bet_sizes.
+    std::array<std::vector<double>, 2> first_bets;
+    std::array<std::vector<double>, 2> first_raises;
+    std::array<std::vector<double>, 2> next_raises;
     bool include_all_in = true;
     int max_raises = 1000;
     std::array<SubgamePlayerConfig, 2> players;

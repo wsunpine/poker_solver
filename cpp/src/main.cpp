@@ -651,6 +651,9 @@ int main(int argc, char **argv) {
     }
     if (opts.bet_sizes_set) {
         subgame.bet_sizes = opts.bet_sizes;
+        subgame.first_bets = {};
+        subgame.first_raises = {};
+        subgame.next_raises = {};
     }
     if (!opts.include_all_in) {
         subgame.include_all_in = false;
@@ -664,6 +667,9 @@ int main(int argc, char **argv) {
     config.pot = subgame.pot;
     config.stack = subgame.stack;
     config.bet_sizes = subgame.bet_sizes;
+    config.first_bets = subgame.first_bets;
+    config.first_raises = subgame.first_raises;
+    config.next_raises = subgame.next_raises;
     config.include_all_in = subgame.include_all_in;
     config.max_raises = subgame.max_raises;
     if (!subgame.players[0].hands.empty()) {

@@ -192,6 +192,12 @@ RiverGame::RiverGame(const RiverConfig &config) {
     stack = config.stack;
     board_cards = config.board_cards;
     bet_sizes = config.bet_sizes;
+    for (int player = 0; player < 2; ++player) {
+        auto pick = [&](const std::vector<double> &sizes) { return sizes.empty() ? bet_sizes : sizes; };
+        first_bets[player] = pick(config.first_bets[player]);
+        first_raises[player] = pick(config.first_raises[player]);
+        next_raises[player] = pick(config.next_raises[player]);
+    }
     include_all_in = config.include_all_in;
     max_raises = config.max_raises;
 
@@ -281,7 +287,10 @@ Tree RiverGame::build_tree() const {
             continue;
         }
 
-        auto actions = legal_actions(state, base_pot, stack, bet_sizes, include_all_in, max_raises);
+        const auto &sizes = state.raises == 0   ? first_bets[state.player]
+                            : state.raises == 1 ? first_raises[state.player]
+                                                : next_raises[state.player];
+        auto actions = legal_actions(state, base_pot, stack, sizes, include_all_in, max_raises);
         tree.nodes[index].action_count = static_cast<int>(actions.size());
         tree.nodes[index].next.assign(actions.size(), -1);
         max_actions = std::max(max_actions, tree.nodes[index].action_count);

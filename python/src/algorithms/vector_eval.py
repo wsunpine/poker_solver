@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from typing import Dict, List, Sequence, Tuple
 
@@ -100,7 +101,9 @@ def showdown_values(
 
     values = []
     for h_idx, hand in enumerate(player_hands):
-        start, end = opp_summary.strength_ranges[hand.strength]
+        # The opponent may hold no hand of equal strength, so search instead of looking up.
+        start = bisect_left(opp_summary.strengths_sorted, hand.strength)
+        end = bisect_right(opp_summary.strengths_sorted, hand.strength)
         win_weight = prefix[start]
         tie_weight = prefix[end] - prefix[start]
         lose_weight = total_opp_weight - win_weight - tie_weight
